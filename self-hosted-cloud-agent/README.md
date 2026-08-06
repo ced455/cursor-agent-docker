@@ -15,13 +15,35 @@ The shared Docker image supports two modes via `CURSOR_WORKER_MODE`:
 
 ### Quick start without Enterprise (remote / My Machines)
 
+One-time setup:
+
 ```bash
 cp .env.example .env
-# Edit .env: set CURSOR_API_KEY to your personal user API key and WORKER_REPOSITORY_URL
-
+# Edit .env: CURSOR_API_KEY, WORKER_REPOSITORY_URL, optionally CURSOR_WORKER_NAME
 make docker-build
-make docker-run
 ```
+
+Every day — start or stop the worker:
+
+```bash
+make docker-up      # or: docker compose up -d
+make docker-down    # or: docker compose down
+```
+
+The `.env` file is passed directly to the container (`env_file` in `docker-compose.yml`). Variable names match what the entrypoint reads — no remapping.
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `CURSOR_API_KEY` | yes | Personal user API key |
+| `WORKER_REPOSITORY_URL` | yes* | Git remote for repo identification |
+| `CURSOR_WORKER_MODE` | no | `remote` (default) or `pool` |
+| `CURSOR_WORKER_NAME` | no | Machine name in the dashboard |
+| `CURSOR_WORKER_DIR` | no | Workspace path in container (default `/workspace`) |
+| `WORKSPACE_HOST_PATH` | no | Host folder mounted into `CURSOR_WORKER_DIR` (compose only) |
+
+\*Or mount your repo with `WORKSPACE_HOST_PATH` pointing at a local git checkout.
+
+For AWS/Terraform targets (`make ec2-*`, `make ecr-*`), copy `.env.aws.example` to `.env.aws`.
 
 The worker registers under your Cursor account. Select it from the environment dropdown at [cursor.com/agents](https://cursor.com/agents), or trigger it with `worker=<name>` from Slack/GitHub/Linear.
 
