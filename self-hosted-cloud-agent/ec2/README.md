@@ -133,9 +133,12 @@ The default `t3.small` path expects `WORKER_PLATFORM=linux/amd64`. For Graviton,
 
 ### API Key Is Invalid
 
-Pool workers require a Cursor **service account API key**. Normal user, member, team, personal, or organization API keys are rejected.
+The required API key depends on `CURSOR_WORKER_MODE`:
 
-Create the key from Cursor's Service Accounts settings, update `.env`, upload the new value to Secrets Manager, and recreate the container.
+- **remote** (default): personal user API key from [cursor.com/dashboard/api](https://cursor.com/dashboard/api)
+- **pool**: Cursor service account API key (Enterprise)
+
+Set `CURSOR_WORKER_MODE=remote` in `/etc/cursor/worker.env` when you do not have an Enterprise plan. Update `.env`, upload the new value to Secrets Manager, and recreate the container.
 
 ### Worker CLI Rejects Arguments
 
