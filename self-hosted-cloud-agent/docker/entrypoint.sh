@@ -8,6 +8,8 @@ WORKER_DIR="${CURSOR_WORKER_DIR:-/workspace}"
 LABELS_FILE="${CURSOR_WORKER_LABELS_FILE:-/etc/cursor/labels.json}"
 REPOSITORY_URL="${WORKER_REPOSITORY_URL:-}"
 GIT_BRANCH="${WORKER_GIT_BRANCH:-main}"
+GITHUB_TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+GITHUB_TOKEN="$(printf '%s' "${GITHUB_TOKEN}" | tr -d '[:space:]')"
 
 case "${WORKER_MODE}" in
   remote|machine|my-machines)
@@ -44,25 +46,25 @@ fi
 mkdir -p "${WORKER_DIR}"
 git config --global --add safe.directory "${WORKER_DIR}"
 
-git_clone_url() {
+github_repo_path() {
   local url="$1"
   local path="${url#https://github.com/}"
   path="${path#http://github.com/}"
   path="${path#git@github.com:}"
   path="${path%.git}"
+  printf '%s\n' "${path}"
+}
 
-  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-    printf 'https://x-access-token:%s@github.com/%s.git\n' "${GITHUB_TOKEN}" "${path}"
-  else
-    printf '%s\n' "${url}"
-  fi
+github_https_url() {
+  printf 'https://github.com/%s.git\n' "$(github_repo_path "$1")"
 }
 
 setup_github_auth() {
-  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+  if [[ -n "${GITHUB_TOKEN}" ]]; then
     git config --global credential.helper store
-    printf 'https://x-access-token:%s@github.com\n' "${GITHUB_TOKEN}" >"${HOME}/.git-credentials"
+    printf 'https://git:%s@github.com\n' "${GITHUB_TOKEN}" >"${HOME}/.git-credentials"
     chmod 600 "${HOME}/.git-credentials"
+    export GIT_TERMINAL_PROMPT=0
   fi
 
   if [[ -f "${GITHUB_SSH_KEY_FILE:-}" ]]; then
@@ -94,31 +96,85 @@ workspace_needs_clone() {
 
 clear_workspace_contents() {
   mkdir -p "${WORKER_DIR}"
-  # Bind mounts cannot be removed (Device or resource busy); clear contents only.
   find "${WORKER_DIR}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 }
 
-clone_repository() {
-  local clone_url branch="${GIT_BRANCH}" parent tmp
-  clone_url="$(git_clone_url "${REPOSITORY_URL}")"
+print_github_auth_help() {
+  local repo_path="$1"
+  cat >&2 <<EOF
+GitHub authentication failed for ${repo_path}.
 
-  echo "Cloning ${REPOSITORY_URL} into ${WORKER_DIR} (branch: ${branch})..." >&2
+Check GITHUB_TOKEN in your .env (this is NOT the same as CURSOR_API_KEY):
+  - Classic token: enable the "repo" scope
+  - Fine-grained token: select repository "${repo_path##*/}" with "Contents: Read"
+  - Confirm the token is not expired
+
+Create or edit tokens at: https://github.com/settings/tokens
+
+Verify inside the container:
+  docker exec cursor-worker printenv GITHUB_TOKEN | wc -c   # should be > 1
+
+Alternative: mount an existing clone with WORKSPACE_VOLUME=/path/to/Ground-Pilot
+EOF
+}
+
+verify_github_token_access() {
+  local repo_path="$1" status
+
+  [[ -n "${GITHUB_TOKEN}" ]] || return 0
+  [[ "${REPOSITORY_URL}" == *github.com* ]] || return 0
+
+  status="$(curl -fsS -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+    -H "Accept: application/vnd.github+json" \
+    -H "X-GitHub-Api-Version: 2022-11-28" \
+    "https://api.github.com/repos/${repo_path}" || true)"
+
+  case "${status}" in
+    200) return 0 ;;
+    401)
+      echo "GITHUB_TOKEN is invalid or expired (HTTP 401)." >&2
+      print_github_auth_help "${repo_path}"
+      exit 1
+      ;;
+    403|404)
+      echo "GITHUB_TOKEN cannot access github.com/${repo_path} (HTTP ${status})." >&2
+      print_github_auth_help "${repo_path}"
+      exit 1
+      ;;
+    *)
+      echo "Could not verify GITHUB_TOKEN (HTTP ${status:-unknown}). Continuing with git clone..." >&2
+      ;;
+  esac
+}
+
+clone_repository() {
+  local clone_url branch="${GIT_BRANCH}" tmp repo_path clone_err
+  repo_path="$(github_repo_path "${REPOSITORY_URL}")"
+  clone_url="$(github_https_url "${REPOSITORY_URL}")"
+
+  echo "Cloning ${clone_url} into ${WORKER_DIR} (branch: ${branch})..." >&2
+  verify_github_token_access "${repo_path}"
   clear_workspace_contents
 
-  parent="$(dirname "${WORKER_DIR}")"
-  tmp="$(mktemp -d "${parent}/.cursor-clone.XXXXXX")"
+  tmp="$(mktemp -d /tmp/cursor-clone.XXXXXX)"
+  clone_err="$(mktemp)"
 
-  if git clone --branch "${branch}" --depth "${WORKER_GIT_DEPTH:-1}" "${clone_url}" "${tmp}" 2>/dev/null; then
-    :
-  else
+  if ! git clone --branch "${branch}" --depth "${WORKER_GIT_DEPTH:-1}" "${clone_url}" "${tmp}" 2>"${clone_err}"; then
     rm -rf "${tmp}"
-    tmp="$(mktemp -d "${parent}/.cursor-clone.XXXXXX")"
-    git clone --depth "${WORKER_GIT_DEPTH:-1}" "${clone_url}" "${tmp}"
+    tmp="$(mktemp -d /tmp/cursor-clone.XXXXXX)"
+    if ! git clone --depth "${WORKER_GIT_DEPTH:-1}" "${clone_url}" "${tmp}" 2>"${clone_err}"; then
+      cat "${clone_err}" >&2
+      print_github_auth_help "${repo_path}"
+      rm -f "${clone_err}"
+      exit 1
+    fi
     git -C "${tmp}" checkout "${branch}" 2>/dev/null \
       || git -C "${tmp}" checkout -b "${branch}" "origin/${branch}" 2>/dev/null \
       || true
   fi
 
+  rm -f "${clone_err}"
   shopt -s dotglob nullglob
   mv "${tmp}"/* "${WORKER_DIR}/"
   shopt -u dotglob nullglob
@@ -126,18 +182,18 @@ clone_repository() {
 }
 
 ensure_repository_access() {
-  if [[ -n "${GITHUB_TOKEN:-}" || -f "${GITHUB_SSH_KEY_FILE:-}" || -n "${GITHUB_SSH_KEY:-}" ]]; then
+  if [[ -n "${GITHUB_TOKEN}" || -f "${GITHUB_SSH_KEY_FILE:-}" || -n "${GITHUB_SSH_KEY:-}" ]]; then
     return 0
   fi
 
-  if git ls-remote "${REPOSITORY_URL}" &>/dev/null; then
+  if git ls-remote "$(github_https_url "${REPOSITORY_URL}")" &>/dev/null; then
     return 0
   fi
 
   cat >&2 <<'EOF'
 Cannot access WORKER_REPOSITORY_URL (private repo or unreachable).
 
-For private GitHub repos, set GITHUB_TOKEN to a personal access token with repo scope:
+For private GitHub repos, set GITHUB_TOKEN to a personal access token:
   https://github.com/settings/tokens
 
 Or provide an SSH deploy key:
@@ -176,18 +232,15 @@ fi
 if workspace_needs_clone; then
   ensure_repository_access
   clone_repository
-elif [[ -n "${GITHUB_TOKEN:-}" ]]; then
-  origin_url="$(git -C "${WORKER_DIR}" remote get-url origin 2>/dev/null || true)"
-  if [[ -n "${origin_url}" && "${origin_url}" != *"x-access-token"* ]]; then
-    git -C "${WORKER_DIR}" remote set-url origin "$(git_clone_url "${origin_url}")"
-  fi
+elif [[ -n "${GITHUB_TOKEN}" ]]; then
+  git -C "${WORKER_DIR}" remote set-url origin "$(github_https_url "${REPOSITORY_URL}")"
   git -C "${WORKER_DIR}" fetch --depth "${WORKER_GIT_DEPTH:-1}" origin "${GIT_BRANCH}" 2>/dev/null || true
 fi
 
 git config --global --add safe.directory "${WORKER_DIR}"
 
 if ! git -C "${WORKER_DIR}" remote get-url origin &>/dev/null; then
-  git -C "${WORKER_DIR}" remote add origin "${REPOSITORY_URL}"
+  git -C "${WORKER_DIR}" remote add origin "$(github_https_url "${REPOSITORY_URL}")"
 fi
 
 if ! git -C "${WORKER_DIR}" rev-parse HEAD &>/dev/null; then
