@@ -47,8 +47,13 @@ docker-build:
 docker-run:
 	docker run --rm \
 		--env CURSOR_API_KEY \
+		--env CURSOR_WORKER_MODE \
+		--env CURSOR_WORKER_NAME \
 		--env CURSOR_WORKER_POOL_NAME \
 		--env CURSOR_WORKER_IDLE_RELEASE_TIMEOUT \
+		--env WORKER_REPOSITORY_URL \
+		--env CURSOR_WORKER_VERBOSE \
+		--volume "$$(pwd)/../:/workspace" \
 		"$(WORKER_IMAGE)"
 
 ecr-login:
