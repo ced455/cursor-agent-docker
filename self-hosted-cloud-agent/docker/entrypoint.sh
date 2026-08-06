@@ -41,6 +41,9 @@ fi
 
 mkdir -p "${WORKER_DIR}"
 
+# Host bind mounts are often owned by a different UID than the container user (root).
+git config --global --add safe.directory "${WORKER_DIR}"
+
 # WORKER_REPOSITORY_URL does not set the workspace path (that is CURSOR_WORKER_DIR).
 # It configures git remote "origin" so Cursor can derive owner/repo (e.g. ced455/my-app).
 if [[ -d "${WORKER_DIR}/.git" ]]; then
