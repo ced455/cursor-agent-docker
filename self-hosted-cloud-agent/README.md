@@ -35,13 +35,13 @@ The `.env` file is passed directly to the container (`env_file` in `docker-compo
 | Variable | Required | Description |
 | --- | --- | --- |
 | `CURSOR_API_KEY` | yes | Personal user API key |
-| `WORKER_REPOSITORY_URL` | yes* | Git remote for repo identification |
+| `WORKER_REPOSITORY_URL` | yes* | Git remote with owner/name (e.g. `https://github.com/owner/repo.git`). Used for Cursor repo identity, **not** the container path. |
 | `CURSOR_WORKER_MODE` | no | `remote` (default) or `pool` |
 | `CURSOR_WORKER_NAME` | no | Machine name in the dashboard |
-| `CURSOR_WORKER_DIR` | no | Workspace path in container (default `/workspace`) |
-| `WORKSPACE_HOST_PATH` | no | Host folder mounted into `CURSOR_WORKER_DIR` (compose only) |
+| `CURSOR_WORKER_DIR` | no | Workspace path **inside** the container (default `/workspace`) |
+| `WORKSPACE_HOST_PATH` | no | Host folder **mounted into** `CURSOR_WORKER_DIR` (compose only) |
 
-\*Or mount your repo with `WORKSPACE_HOST_PATH` pointing at a local git checkout.
+\*Skip `WORKER_REPOSITORY_URL` only if `WORKSPACE_HOST_PATH` points at an existing git clone that already has `origin` set.
 
 For AWS/Terraform targets (`make ec2-*`, `make ecr-*`), copy `.env.aws.example` to `.env.aws`.
 
