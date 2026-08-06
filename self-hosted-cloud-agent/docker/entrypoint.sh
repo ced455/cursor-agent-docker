@@ -41,9 +41,49 @@ fi
 
 mkdir -p "${WORKER_DIR}"
 
-if [[ ! -d "${WORKER_DIR}/.git" && -n "${WORKER_REPOSITORY_URL:-}" ]]; then
+# Host bind mounts are often owned by a different UID than the container user (root).
+git config --global --add safe.directory "${WORKER_DIR}"
+
+# WORKER_REPOSITORY_URL does not set the workspace path (that is CURSOR_WORKER_DIR).
+# It configures git remote "origin" so Cursor can derive owner/repo (e.g. ced455/my-app).
+if [[ -d "${WORKER_DIR}/.git" ]]; then
+  if ! git -C "${WORKER_DIR}" remote get-url origin &>/dev/null; then
+    if [[ -z "${WORKER_REPOSITORY_URL:-}" ]]; then
+      cat >&2 <<EOF
+${WORKER_DIR} is a git repo but has no origin remote.
+Set WORKER_REPOSITORY_URL (e.g. https://github.com/owner/repo.git) or mount a cloned repo.
+EOF
+      exit 1
+    fi
+    git -C "${WORKER_DIR}" remote add origin "${WORKER_REPOSITORY_URL}"
+  fi
+elif [[ -n "${WORKER_REPOSITORY_URL:-}" ]]; then
   git -C "${WORKER_DIR}" init --initial-branch=main >/dev/null
   git -C "${WORKER_DIR}" remote add origin "${WORKER_REPOSITORY_URL}"
+else
+  cat >&2 <<EOF
+Cursor needs a git repository with an owner/name remote to register this worker.
+
+Either:
+  1. Set WORKER_REPOSITORY_URL=https://github.com/owner/repo.git
+  2. Mount a cloned repo at CURSOR_WORKER_DIR (default /workspace) with origin configured
+
+WORKSPACE_HOST_PATH only mounts a host folder; it does not replace WORKER_REPOSITORY_URL
+unless that folder already contains a git checkout with origin set.
+EOF
+  exit 1
+fi
+
+origin_url="$(git -C "${WORKER_DIR}" remote get-url origin)"
+if ! grep -qE '(github\.com[:/][^/]+/[^/]+|gitlab\.com[:/][^/]+/[^/]+|bitbucket\.org[:/][^/]+/[^/]+)' <<<"${origin_url}"; then
+  cat >&2 <<EOF
+origin remote does not look like a valid owner/repo URL: ${origin_url}
+
+Use a full git remote, for example:
+  https://github.com/ced455/cursor-agent-docker.git
+  git@github.com:ced455/cursor-agent-docker.git
+EOF
+  exit 1
 fi
 
 if [[ -n "${CURSOR_WORKER_LABELS_JSON:-}" ]]; then
