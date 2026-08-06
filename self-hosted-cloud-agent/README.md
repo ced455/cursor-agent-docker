@@ -19,9 +19,14 @@ One-time setup:
 
 ```bash
 cp .env.example .env
-# Edit .env: CURSOR_API_KEY, WORKER_REPOSITORY_URL, optionally CURSOR_WORKER_NAME
+# Edit .env:
+#   CURSOR_API_KEY=...           (Cursor personal API key)
+#   WORKER_REPOSITORY_URL=...    (e.g. https://github.com/ced455/Ground-Pilot.git)
+#   GITHUB_TOKEN=...             (required for private repos — https://github.com/settings/tokens)
 make docker-build
 ```
+
+On first start, the entrypoint **clones the repository** into `/workspace` (Docker named volume by default). For private repos, `GITHUB_TOKEN` is required — this is separate from `CURSOR_API_KEY`.
 
 Every day — start or stop the worker:
 
@@ -34,14 +39,16 @@ The `.env` file is passed directly to the container (`env_file` in `docker-compo
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `CURSOR_API_KEY` | yes | Personal user API key |
-| `WORKER_REPOSITORY_URL` | yes* | Git remote with owner/name (e.g. `https://github.com/owner/repo.git`). Used for Cursor repo identity, **not** the container path. |
+| `CURSOR_API_KEY` | yes | Cursor personal user API key |
+| `WORKER_REPOSITORY_URL` | yes | Git remote to clone (e.g. `https://github.com/owner/repo.git`) |
+| `GITHUB_TOKEN` | private repos | GitHub PAT with `repo` scope |
 | `CURSOR_WORKER_MODE` | no | `remote` (default) or `pool` |
 | `CURSOR_WORKER_NAME` | no | Machine name in the dashboard |
+| `WORKER_GIT_BRANCH` | no | Branch to clone (default `main`) |
 | `CURSOR_WORKER_DIR` | no | Workspace path **inside** the container (default `/workspace`) |
-| `WORKSPACE_HOST_PATH` | no | Host folder **mounted into** `CURSOR_WORKER_DIR` (compose only) |
+| `WORKSPACE_VOLUME` | no | Docker volume name (default `cursor-workspace`) or host path bind mount |
 
-\*Skip `WORKER_REPOSITORY_URL` only if `WORKSPACE_HOST_PATH` points at an existing git clone that already has `origin` set.
+Skip auto-clone by bind-mounting an existing checkout: `WORKSPACE_VOLUME=/path/to/local/clone`.
 
 For AWS/Terraform targets (`make ec2-*`, `make ecr-*`), copy `.env.aws.example` to `.env.aws`.
 

@@ -6,6 +6,8 @@ set -euo pipefail
 WORKER_MODE="${CURSOR_WORKER_MODE:-remote}"
 WORKER_DIR="${CURSOR_WORKER_DIR:-/workspace}"
 LABELS_FILE="${CURSOR_WORKER_LABELS_FILE:-/etc/cursor/labels.json}"
+REPOSITORY_URL="${WORKER_REPOSITORY_URL:-}"
+GIT_BRANCH="${WORKER_GIT_BRANCH:-main}"
 
 case "${WORKER_MODE}" in
   remote|machine|my-machines)
@@ -40,49 +42,141 @@ EOF
 fi
 
 mkdir -p "${WORKER_DIR}"
-
-# Host bind mounts are often owned by a different UID than the container user (root).
 git config --global --add safe.directory "${WORKER_DIR}"
 
-# WORKER_REPOSITORY_URL does not set the workspace path (that is CURSOR_WORKER_DIR).
-# It configures git remote "origin" so Cursor can derive owner/repo (e.g. ced455/my-app).
-if [[ -d "${WORKER_DIR}/.git" ]]; then
-  if ! git -C "${WORKER_DIR}" remote get-url origin &>/dev/null; then
-    if [[ -z "${WORKER_REPOSITORY_URL:-}" ]]; then
-      cat >&2 <<EOF
-${WORKER_DIR} is a git repo but has no origin remote.
-Set WORKER_REPOSITORY_URL (e.g. https://github.com/owner/repo.git) or mount a cloned repo.
-EOF
-      exit 1
-    fi
-    git -C "${WORKER_DIR}" remote add origin "${WORKER_REPOSITORY_URL}"
+git_clone_url() {
+  local url="$1"
+  local path="${url#https://github.com/}"
+  path="${path#http://github.com/}"
+  path="${path#git@github.com:}"
+  path="${path%.git}"
+
+  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+    printf 'https://x-access-token:%s@github.com/%s.git\n' "${GITHUB_TOKEN}" "${path}"
+  else
+    printf '%s\n' "${url}"
   fi
-elif [[ -n "${WORKER_REPOSITORY_URL:-}" ]]; then
-  git -C "${WORKER_DIR}" init --initial-branch=main >/dev/null
-  git -C "${WORKER_DIR}" remote add origin "${WORKER_REPOSITORY_URL}"
-else
+}
+
+setup_github_auth() {
+  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+    git config --global credential.helper store
+    printf 'https://x-access-token:%s@github.com\n' "${GITHUB_TOKEN}" >"${HOME}/.git-credentials"
+    chmod 600 "${HOME}/.git-credentials"
+  fi
+
+  if [[ -f "${GITHUB_SSH_KEY_FILE:-}" ]]; then
+    install -d -m 0700 "${HOME}/.ssh"
+    install -m 0600 "${GITHUB_SSH_KEY_FILE}" "${HOME}/.ssh/id_ed25519"
+    ssh-keyscan -t ed25519 github.com >>"${HOME}/.ssh/known_hosts" 2>/dev/null || true
+  elif [[ -n "${GITHUB_SSH_KEY:-}" ]]; then
+    install -d -m 0700 "${HOME}/.ssh"
+    printf '%s\n' "${GITHUB_SSH_KEY}" >"${HOME}/.ssh/id_ed25519"
+    chmod 600 "${HOME}/.ssh/id_ed25519"
+    ssh-keyscan -t ed25519 github.com >>"${HOME}/.ssh/known_hosts" 2>/dev/null || true
+  fi
+}
+
+repository_is_valid() {
+  local url="$1"
+  grep -qE '(github\.com[:/][^/]+/[^/]+|gitlab\.com[:/][^/]+/[^/]+|bitbucket\.org[:/][^/]+/[^/]+)' <<<"${url}"
+}
+
+workspace_needs_clone() {
+  if [[ ! -d "${WORKER_DIR}/.git" ]]; then
+    return 0
+  fi
+  if ! git -C "${WORKER_DIR}" rev-parse HEAD &>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+clone_repository() {
+  local clone_url branch="${GIT_BRANCH}"
+  clone_url="$(git_clone_url "${REPOSITORY_URL}")"
+
+  echo "Cloning ${REPOSITORY_URL} into ${WORKER_DIR} (branch: ${branch})..." >&2
+  rm -rf "${WORKER_DIR}"
+  mkdir -p "$(dirname "${WORKER_DIR}")"
+
+  if git clone --branch "${branch}" --depth "${WORKER_GIT_DEPTH:-1}" "${clone_url}" "${WORKER_DIR}" 2>/dev/null; then
+    return 0
+  fi
+
+  git clone --depth "${WORKER_GIT_DEPTH:-1}" "${clone_url}" "${WORKER_DIR}"
+  git -C "${WORKER_DIR}" checkout "${branch}" 2>/dev/null \
+    || git -C "${WORKER_DIR}" checkout -b "${branch}" "origin/${branch}" 2>/dev/null \
+    || true
+}
+
+ensure_repository_access() {
+  if [[ -n "${GITHUB_TOKEN:-}" || -f "${GITHUB_SSH_KEY_FILE:-}" || -n "${GITHUB_SSH_KEY:-}" ]]; then
+    return 0
+  fi
+
+  if git ls-remote "${REPOSITORY_URL}" &>/dev/null; then
+    return 0
+  fi
+
+  cat >&2 <<'EOF'
+Cannot access WORKER_REPOSITORY_URL (private repo or unreachable).
+
+For private GitHub repos, set GITHUB_TOKEN to a personal access token with repo scope:
+  https://github.com/settings/tokens
+
+Or provide an SSH deploy key:
+  GITHUB_SSH_KEY_FILE=/run/secrets/github_ssh_key
+
+Or bind-mount an existing local clone with WORKSPACE_VOLUME=/path/to/clone
+EOF
+  return 1
+}
+
+setup_github_auth
+
+if [[ -z "${REPOSITORY_URL}" ]]; then
+  if [[ -d "${WORKER_DIR}/.git" ]] && git -C "${WORKER_DIR}" remote get-url origin &>/dev/null; then
+    REPOSITORY_URL="$(git -C "${WORKER_DIR}" remote get-url origin)"
+  else
+    cat >&2 <<'EOF'
+Set WORKER_REPOSITORY_URL=https://github.com/owner/repo.git so the worker can clone
+the repository, or mount an existing git checkout at CURSOR_WORKER_DIR.
+EOF
+    exit 1
+  fi
+fi
+
+if ! repository_is_valid "${REPOSITORY_URL}"; then
   cat >&2 <<EOF
-Cursor needs a git repository with an owner/name remote to register this worker.
+WORKER_REPOSITORY_URL does not look like a valid owner/repo URL: ${REPOSITORY_URL}
 
-Either:
-  1. Set WORKER_REPOSITORY_URL=https://github.com/owner/repo.git
-  2. Mount a cloned repo at CURSOR_WORKER_DIR (default /workspace) with origin configured
-
-WORKSPACE_HOST_PATH only mounts a host folder; it does not replace WORKER_REPOSITORY_URL
-unless that folder already contains a git checkout with origin set.
+Use a full git remote, for example:
+  https://github.com/ced455/Ground-Pilot.git
+  git@github.com:ced455/Ground-Pilot.git
 EOF
   exit 1
 fi
 
-origin_url="$(git -C "${WORKER_DIR}" remote get-url origin)"
-if ! grep -qE '(github\.com[:/][^/]+/[^/]+|gitlab\.com[:/][^/]+/[^/]+|bitbucket\.org[:/][^/]+/[^/]+)' <<<"${origin_url}"; then
-  cat >&2 <<EOF
-origin remote does not look like a valid owner/repo URL: ${origin_url}
+if workspace_needs_clone; then
+  ensure_repository_access
+  clone_repository
+elif [[ -n "${GITHUB_TOKEN:-}" ]]; then
+  origin_url="$(git -C "${WORKER_DIR}" remote get-url origin 2>/dev/null || true)"
+  if [[ -n "${origin_url}" && "${origin_url}" != *"x-access-token"* ]]; then
+    git -C "${WORKER_DIR}" remote set-url origin "$(git_clone_url "${origin_url}")"
+  fi
+  git -C "${WORKER_DIR}" fetch --depth "${WORKER_GIT_DEPTH:-1}" origin "${GIT_BRANCH}" 2>/dev/null || true
+fi
 
-Use a full git remote, for example:
-  https://github.com/ced455/cursor-agent-docker.git
-  git@github.com:ced455/cursor-agent-docker.git
-EOF
+git config --global --add safe.directory "${WORKER_DIR}"
+
+if ! git -C "${WORKER_DIR}" remote get-url origin &>/dev/null; then
+  git -C "${WORKER_DIR}" remote add origin "${REPOSITORY_URL}"
+fi
+
+if ! git -C "${WORKER_DIR}" rev-parse HEAD &>/dev/null; then
+  echo "Workspace at ${WORKER_DIR} has no commits after clone/setup." >&2
   exit 1
 fi
 
