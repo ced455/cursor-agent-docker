@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
--include .env
+-include .env.aws
 export
 
 WORKER_IMAGE ?= cursor-self-hosted-worker:local
@@ -28,12 +28,15 @@ EC2_TERRAFORM_VARS := \
 	-var "worker_repository_url=$(WORKER_REPOSITORY_URL)" \
 	-var "cursor_api_key_secret_name=$(CURSOR_API_KEY_SECRET_NAME)"
 
-.PHONY: help docker-build docker-run ecr-login ecr-build-push ec2-put-api-key-secret ec2-terraform-init ec2-terraform-plan ec2-terraform-apply terraform-init terraform-plan
+.PHONY: help docker-build docker-up docker-down docker-run docker-stop ecr-login ecr-build-push ec2-put-api-key-secret ec2-terraform-init ec2-terraform-plan ec2-terraform-apply terraform-init terraform-plan
 
 help:
 	@echo "Targets:"
 	@echo "  docker-build                  Build the shared worker image"
-	@echo "  docker-run                    Run one worker locally with Docker"
+	@echo "  docker-up                     Start the worker (docker compose up -d)"
+	@echo "  docker-down                   Stop the worker (docker compose down)"
+	@echo "  docker-run                    Alias for docker-up"
+	@echo "  docker-stop                   Alias for docker-down"
 	@echo "  ecr-login                     Authenticate Docker to ECR"
 	@echo "  ecr-build-push                Build and push the worker image to ECR"
 	@echo "  ec2-put-api-key-secret        Upload CURSOR_API_KEY to the EC2 Secrets Manager secret"
@@ -44,17 +47,11 @@ help:
 docker-build:
 	docker build -f docker/Dockerfile -t "$(WORKER_IMAGE)" .
 
-docker-run:
-	docker run --rm \
-		--env CURSOR_API_KEY \
-		--env CURSOR_WORKER_MODE \
-		--env CURSOR_WORKER_NAME \
-		--env CURSOR_WORKER_POOL_NAME \
-		--env CURSOR_WORKER_IDLE_RELEASE_TIMEOUT \
-		--env WORKER_REPOSITORY_URL \
-		--env CURSOR_WORKER_VERBOSE \
-		--volume "$$(pwd)/../:/workspace" \
-		"$(WORKER_IMAGE)"
+docker-up docker-run:
+	docker compose up -d
+
+docker-down docker-stop:
+	docker compose down
 
 ecr-login:
 	@if [[ -z "$(AWS_ACCOUNT_ID_RESOLVED)" ]]; then echo "AWS_ACCOUNT_ID or AWS CLI auth is required."; exit 1; fi
@@ -70,7 +67,9 @@ ecr-build-push: ecr-login
 		.
 
 ec2-put-api-key-secret:
-	@if [[ -z "$${CURSOR_API_KEY:-}" ]]; then echo "CURSOR_API_KEY must be set in .env or the shell."; exit 1; fi
+	@if [[ ! -f .env ]]; then echo "Create .env from .env.example first."; exit 1; fi
+	@set -a; source .env; set +a; \
+	if [[ -z "$${CURSOR_API_KEY:-}" ]]; then echo "CURSOR_API_KEY must be set in .env."; exit 1; fi; \
 	aws secretsmanager put-secret-value \
 		--profile "$(AWS_PROFILE)" \
 		--region "$(AWS_REGION)" \

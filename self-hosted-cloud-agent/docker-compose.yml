@@ -1,0 +1,9 @@
+services:
+  cursor-worker:
+    image: ${WORKER_IMAGE:-cursor-self-hosted-worker:local}
+    container_name: cursor-worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ${WORKSPACE_HOST_PATH:-.}:${CURSOR_WORKER_DIR:-/workspace}
