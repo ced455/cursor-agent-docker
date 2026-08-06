@@ -4,9 +4,6 @@ on:
   push:
     branches:
       - main
-    paths:
-      - "self-hosted-cloud-agent/**"
-      - ".github/workflows/build-push-cursor-worker.yml"
   workflow_dispatch:
 
 concurrency:
