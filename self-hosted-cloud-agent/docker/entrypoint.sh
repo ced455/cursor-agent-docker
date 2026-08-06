@@ -92,22 +92,37 @@ workspace_needs_clone() {
   return 1
 }
 
+clear_workspace_contents() {
+  mkdir -p "${WORKER_DIR}"
+  # Bind mounts cannot be removed (Device or resource busy); clear contents only.
+  find "${WORKER_DIR}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+}
+
 clone_repository() {
-  local clone_url branch="${GIT_BRANCH}"
+  local clone_url branch="${GIT_BRANCH}" parent tmp
   clone_url="$(git_clone_url "${REPOSITORY_URL}")"
 
   echo "Cloning ${REPOSITORY_URL} into ${WORKER_DIR} (branch: ${branch})..." >&2
-  rm -rf "${WORKER_DIR}"
-  mkdir -p "$(dirname "${WORKER_DIR}")"
+  clear_workspace_contents
 
-  if git clone --branch "${branch}" --depth "${WORKER_GIT_DEPTH:-1}" "${clone_url}" "${WORKER_DIR}" 2>/dev/null; then
-    return 0
+  parent="$(dirname "${WORKER_DIR}")"
+  tmp="$(mktemp -d "${parent}/.cursor-clone.XXXXXX")"
+
+  if git clone --branch "${branch}" --depth "${WORKER_GIT_DEPTH:-1}" "${clone_url}" "${tmp}" 2>/dev/null; then
+    :
+  else
+    rm -rf "${tmp}"
+    tmp="$(mktemp -d "${parent}/.cursor-clone.XXXXXX")"
+    git clone --depth "${WORKER_GIT_DEPTH:-1}" "${clone_url}" "${tmp}"
+    git -C "${tmp}" checkout "${branch}" 2>/dev/null \
+      || git -C "${tmp}" checkout -b "${branch}" "origin/${branch}" 2>/dev/null \
+      || true
   fi
 
-  git clone --depth "${WORKER_GIT_DEPTH:-1}" "${clone_url}" "${WORKER_DIR}"
-  git -C "${WORKER_DIR}" checkout "${branch}" 2>/dev/null \
-    || git -C "${WORKER_DIR}" checkout -b "${branch}" "origin/${branch}" 2>/dev/null \
-    || true
+  shopt -s dotglob nullglob
+  mv "${tmp}"/* "${WORKER_DIR}/"
+  shopt -u dotglob nullglob
+  rm -rf "${tmp}"
 }
 
 ensure_repository_access() {
